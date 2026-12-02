@@ -1,11 +1,13 @@
 x-rabbit-common: &rabbit-common
   image: rabbitmq:3.13-management-alpine
+  restart: unless-stopped
   networks: [pedidos360-network]
   healthcheck:
-    test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
     interval: 10s
-    timeout: 5s
-    retries: 12
+    timeout: 15s
+    retries: 20
+    start_period: 20s
 
 x-rabbit-env: &rabbit-env
   RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-pedidos360}
@@ -92,7 +94,7 @@ services:
     hostname: rabbitmq-3
     container_name: pedidos360-rabbitmq-3
     depends_on:
-      rabbitmq-1: { condition: service_healthy }
+      rabbitmq-2: { condition: service_healthy }
     environment:
       <<: *rabbit-env
       RABBITMQ_NODENAME: rabbit@rabbitmq-3
@@ -218,6 +220,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: pedidos360-backend
+    restart: unless-stopped
     environment:
       SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:postgresql://postgres-db:5432/pedidos360_db}
       SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-postgres}
@@ -251,6 +254,7 @@ services:
       context: ./rabbit-consumer
       dockerfile: Dockerfile
     container_name: pedidos360-rabbit-consumer
+    restart: unless-stopped
     environment:
       SPRING_RABBITMQ_ADDRESSES: ${RABBITMQ_ADDRESSES:-rabbitmq-1:5672,rabbitmq-2:5672,rabbitmq-3:5672}
       RABBITMQ_HOST: rabbitmq-1
@@ -284,6 +288,7 @@ services:
       context: ./rabbit-admin
       dockerfile: Dockerfile
     container_name: pedidos360-rabbit-admin
+    restart: unless-stopped
     environment:
       SPRING_RABBITMQ_ADDRESSES: ${RABBITMQ_ADDRESSES:-rabbitmq-1:5672,rabbitmq-2:5672,rabbitmq-3:5672}
       RABBITMQ_HOST: rabbitmq-1
