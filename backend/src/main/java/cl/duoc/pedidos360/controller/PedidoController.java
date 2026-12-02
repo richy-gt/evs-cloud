@@ -33,8 +33,22 @@ public class PedidoController {
 
     @PostMapping
     public ResponseEntity<PedidoEntity> crearPedido(@RequestBody PedidoEntity nuevoPedido) {
+        if (nuevoPedido.getClienteNombre() == null || nuevoPedido.getClienteNombre().isBlank()
+                || nuevoPedido.getClienteEmail() == null || nuevoPedido.getClienteEmail().isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
         PedidoEntity creado = pedidoService.createPedido(nuevoPedido);
         return ResponseEntity.status(HttpStatus.CREATED).body(creado);
+    }
+
+    @PutMapping("/{id}")
+    public ResponseEntity<PedidoEntity> actualizarPedido(
+            @PathVariable String id,
+            @RequestBody PedidoEntity pedidoActualizado
+    ) {
+        return pedidoService.updatePedido(id, pedidoActualizado)
+                .map(ResponseEntity::ok)
+                .orElse(ResponseEntity.notFound().build());
     }
 
     @PatchMapping("/{id}/estado")
@@ -50,6 +64,14 @@ public class PedidoController {
         return pedidoService.updateEstado(id, nuevoEstado)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> eliminarPedido(@PathVariable String id) {
+        if (pedidoService.deletePedido(id)) {
+            return ResponseEntity.noContent().build();
+        }
+        return ResponseEntity.notFound().build();
     }
 
     @GetMapping("/estadisticas")

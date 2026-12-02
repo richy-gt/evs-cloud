@@ -73,8 +73,4 @@ app:
       pedidos-stream: pedidos.streaming.eventos
       pedidos-audit: pedidos.auditoria.log
   cors:
-    allowed-origins:
-      - "http://localhost:4200"
-      - "http://localhost:80"
-      - "http://localhost"
-      - "http://127.0.0.1:4200"
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200,http://localhost:80,http://localhost,http://127.0.0.1:4200,https://pedidos360-ep4.northcentralus.cloudapp.azure.com}

@@ -1,0 +1,3 @@
+{$CADDY_DOMAIN:pedidos360-ep4.northcentralus.cloudapp.azure.com} {
+	reverse_proxy frontend:80
+}

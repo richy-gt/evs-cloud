@@ -93,21 +93,42 @@ public class SecurityConfig {
     @Bean
     public JwtDecoder jwtDecoder() {
         if (azureProperties.isConfigured()) {
-            // Modo Produccion con Azure AD real:
-            String jwkSetUri = "https://login.microsoftonline.com/" + azureProperties.getTenantId() + "/discovery/v2.0/keys";
-            String expectedIssuer = "https://login.microsoftonline.com/" + azureProperties.getTenantId() + "/v2.0";
+            // Modo Produccion con Azure AD / Entra ID real:
+            String tenantId = azureProperties.getTenantId();
+            String jwkSetUri = "https://login.microsoftonline.com/" + tenantId + "/discovery/v2.0/keys";
+            String v2Issuer = "https://login.microsoftonline.com/" + tenantId + "/v2.0";
+            String v1Issuer = "https://sts.windows.net/" + tenantId + "/";
 
             NimbusJwtDecoder nimbusDecoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
 
-            OAuth2TokenValidator<Jwt> withIssuer = JwtValidators.createDefaultWithIssuer(expectedIssuer);
+            OAuth2TokenValidator<Jwt> withTimestamp = JwtValidators.createDefault();
+            OAuth2TokenValidator<Jwt> withIssuer = new TenantIssuerValidator(List.of(v2Issuer, v1Issuer));
             OAuth2TokenValidator<Jwt> withAudience = new AudienceValidator(azureProperties.getAppIdUri(), azureProperties.getClientId());
-            OAuth2TokenValidator<Jwt> validator = new DelegatingOAuth2TokenValidator<>(withIssuer, withAudience);
+            OAuth2TokenValidator<Jwt> validator = new DelegatingOAuth2TokenValidator<>(withTimestamp, withIssuer, withAudience);
 
             nimbusDecoder.setJwtValidator(validator);
             return nimbusDecoder;
         } else {
             // Modo Desarrollo / Evaluacion local cuando aun no se han colocado credenciales de Azure
             return new LocalSimulationJwtDecoder();
+        }
+    }
+
+    // Validador de Emisor compatible con tokens Entra ID v1 y v2 del tenant configurado
+    public static class TenantIssuerValidator implements OAuth2TokenValidator<Jwt> {
+        private final List<String> allowedIssuers;
+
+        public TenantIssuerValidator(List<String> allowedIssuers) {
+            this.allowedIssuers = allowedIssuers;
+        }
+
+        @Override
+        public OAuth2TokenValidatorResult validate(Jwt jwt) {
+            String iss = jwt.getIssuer() != null ? jwt.getIssuer().toString() : "";
+            if (allowedIssuers.stream().anyMatch(iss::equalsIgnoreCase)) {
+                return OAuth2TokenValidatorResult.success();
+            }
+            return OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token", "Emisor (iss) invalido: " + iss, null));
         }
     }
 
@@ -129,7 +150,7 @@ public class SecurityConfig {
             }
 
             boolean matches = audience.stream().anyMatch(aud ->
-                aud.equalsIgnoreCase(expectedAppUri) || aud.equalsIgnoreCase(expectedClientId) || aud.contains("pedidos360")
+                aud.equalsIgnoreCase(expectedAppUri) || aud.equalsIgnoreCase(expectedClientId)
             );
 
             if (matches) {

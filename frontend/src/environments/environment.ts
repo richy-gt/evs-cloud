@@ -1,42 +1,32 @@
 // Archivo de configuracion de entorno para Pedidos360
-// La persona encargada de Azure debe ingresar sus valores en este archivo.
+// Configurado para Azure Entra ID (tenant-et) y despliegue hibrido (localhost / Azure VM)
+
+const isBrowser = typeof window !== 'undefined';
+const isLocalHost =
+  !isBrowser ||
+  window.location.hostname === 'localhost' ||
+  window.location.hostname === '127.0.0.1';
+
+const originUrl = isBrowser ? window.location.origin : 'http://localhost:4200';
 
 export const environment = {
-  production: false,
+  production: !isLocalHost,
 
-  // Configuracion de Azure Active Directory (Entra ID)
+  // Configuracion de Microsoft Entra ID (tenant-et)
   azure: {
-    // 1. Application (client) ID registrado en Azure Portal
-    clientId: 'ea2fb415-bdb9-4bdd-b5bf-f8a75940669e',
-
-    // 2. Directory (tenant) ID registrado en Azure Portal
-    tenantId: '58c26126-72f0-428e-b188-c61a51999d72',
-
-    // 3. Authority URL (o tenantId directamente)
-    // Ejemplo: https://login.microsoftonline.com/TU_TENANT_ID_DE_AZURE
-    authority: 'https://login.microsoftonline.com/58c26126-72f0-428e-b188-c61a51999d72',
-
-    // 4. URI de redireccion autorizada en Azure Portal (Single-Page Application)
-    redirectUri: 'http://localhost:4200',
-
-    // 5. URL de cierre de sesion
-    postLogoutRedirectUri: 'http://localhost:4200/login',
-
-    // 6. Scopes solicitados para acceder a la API del backend
-    // Ejemplo: ['api://TU_BACKEND_CLIENT_ID/access_as_user', 'User.Read']
-    scopes: ['api://1bbf593c-a093-4b35-8b78-c61b86831344/access_as_user', 'User.Read'],
+    clientId: 'ddfe47d5-903b-4d58-96ce-94474f13c3b6',
+    tenantId: '3499a1f5-8294-43d1-8bfc-110cf74bff98',
+    authority: 'https://login.microsoftonline.com/3499a1f5-8294-43d1-8bfc-110cf74bff98',
+    redirectUri: originUrl,
+    postLogoutRedirectUri: `${originUrl}/login`,
+    scopes: ['api://31652cc5-7081-4d6d-ac90-f094d3f084ea/access_as_user', 'User.Read'],
   },
 
-  // Configuracion del API Gateway / BFF (Spring Boot en AWS EC2)
+  // Configuracion del Backend / Proxy HTTPS
   api: {
-    // URL base del API Gateway de AWS o BFF
-    baseUrl: 'http://localhost:8080/api',
-    // Si esta en desarrollo local con Spring Boot:
+    baseUrl: isLocalHost ? 'http://localhost:8080/api' : `${originUrl}/api`,
     localBaseUrl: 'http://localhost:8080/api',
   },
 
-  // Modo demostracion / simulacion:
-  // Si clientId es 'TU_CLIENT_ID_DE_AZURE', la aplicacion opera en modo simulacion con datos de prueba
-  // para permitir navegar la plataforma completa antes de que se registren las credenciales reales en Azure.
   enableMockAuthWhenUnconfigured: true,
 };

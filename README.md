@@ -6,17 +6,21 @@ Este proyecto es la solución integral del sistema de gestión de pedidos **Pedi
 
 ## Como levantar todo rapido con Docker
 
-La forma mas sencilla de correr todo el sistema (12 contenedores: clúster Kafka de 3 brokers, ZooKeeper, RabbitMQ, PostgreSQL, backend, consumidores, administradores y frontend) es con Docker Compose:
+La forma mas sencilla de correr todo el sistema (clúster RabbitMQ de 3 nodos, clúster Kafka de 3 brokers, ensemble ZooKeeper de 3 nodos, PostgreSQL, backend, consumidores, administradores y frontend; más proxy HTTPS Caddy opcional con `--profile cloud`) es con Docker Compose:
 
 ```bash
+# En desarrollo local
 docker compose up --build
+
+# En VM de Azure con HTTPS automatico (Caddy)
+docker compose --profile cloud up -d --build
 ```
 
 Una vez que termine de compilar y levantar los contenedores:
-- Frontend: http://localhost:4200
+- Frontend: http://localhost:4200 (o `https://<tu-dominio-azure>` con `--profile cloud`)
 - Backend API: http://localhost:8080/api/health
 - Kafka UI (Consola Clúster): http://localhost:8085
-- Consola RabbitMQ: http://localhost:15672
+- Consola RabbitMQ (Nodos 1, 2 y 3): http://localhost:15672 / 15673 / 15674
 - Administrador Kafka REST: http://localhost:8083
 - Administrador RabbitMQ REST: http://localhost:8081
 - Base de datos PostgreSQL: puerto 5432
@@ -29,10 +33,10 @@ docker compose down -v
 ---
 ## Evaluacion Parcial 3: RabbitMQ
 
-La solucion mantiene Pedidos360 como productor autenticado con JWT/IDaaS y Angular como frontend. Se agregaron dos aplicaciones Spring Boot independientes: `rabbit-consumer/` (consumidores por dominio) y `rabbit-admin/` (administracion REST). El demo React de `rabbit-lab/` no forma parte del despliegue principal.
+La solucion mantiene Pedidos360 como productor autenticado con JWT/IDaaS y Angular como frontend. Se agregaron dos aplicaciones Spring Boot independientes: `rabbit-consumer/` (consumidores por dominio + `DeadLetterQueueConsumer` para registro en logs desde `.dlq`) y `rabbit-admin/` (administracion REST). El demo React de `rabbit-lab/` no forma parte del despliegue principal.
 
-> **Nota de Diseño Arquitectónico (RabbitMQ Single-Node):**
-> Por decisión de diseño y alcance operativo, RabbitMQ se implementa como un nodo único altamente confiable para la gestión de mensajería transaccional puntual (notificaciones, tickets y emisión de documentos), reservando la complejidad de un clúster distribuido multi-broker (con 3 réplicas, quorum y replicación en sincronía) a Apache Kafka, donde el caso de uso de streaming masivo de eventos y analítica continua lo justifica plenamente.
+> **Clúster RabbitMQ (3 nodos):**
+> RabbitMQ se despliega en clúster de 3 nodos (`rabbitmq-1`, `rabbitmq-2`, `rabbitmq-3`) con descubrimiento clásico (`infra/rabbitmq/rabbitmq.conf`), manejo de particiones `autoheal` y `queue_leader_locator = balanced`. Los microservicios se conectan mediante `SPRING_RABBITMQ_ADDRESSES`.
 
 ### Levantar todo con Docker
 
@@ -145,12 +149,13 @@ Esta etapa complementa la arquitectura Cloud Native integrando **Apache Kafka** 
 | **`kafka-admin`** | Spring Boot | `8083` | Microservicio de administracion REST para topicos y consumer groups Kafka. |
 | **`kafka-consumer`** | Spring Boot | `8084` | Consumidor Kafka con grupos `pedidos360-analytics-group` y `pedidos360-audit-group` (concurrencia 3). |
 | **`kafka-ui`** | Web Console (v0.7.2) | `8085` | Consola web de observabilidad de Kafka (brokers, topicos, mensajes y offsets). |
-| **`rabbitmq`** | Infraestructura | `5672` / `15672` | Broker y consola web de administracion RabbitMQ (nodo único transaccional). |
+| **`rabbitmq-1..3`** | Infraestructura | `5672-5674` / `15672-15674` | Clúster RabbitMQ de 3 nodos y consolas web de administracion. |
 | **`kafka-1`** | Broker Streaming | `9092` / `29092` | Broker 1 del clúster Apache Kafka (Replicación 3, ISR 2). |
 | **`kafka-2`** | Broker Streaming | `9093` / `29092` | Broker 2 del clúster Apache Kafka (Replicación 3, ISR 2). |
 | **`kafka-3`** | Broker Streaming | `9094` / `29092` | Broker 3 del clúster Apache Kafka (Replicación 3, ISR 2). |
-| **`zookeeper`** | Coordinador | `2181` | Coordinador de cluster Kafka. |
-| **`postgres-db`** | Base de Datos | `5432` | PostgreSQL para persistencia transaccional del backend. |
+| **`zookeeper-1..3`** | Coordinador | `2181-2183` | Ensemble ZooKeeper de 3 nodos para el clúster Kafka. |
+| **`postgres-db`** | Base de Datos | `5432` | PostgreSQL para persistencia transaccional del backend (o BD Cloud vía `SPRING_DATASOURCE_URL`). |
+| **`caddy`** *(opcional `--profile cloud`)* | Proxy HTTPS | `80` / `443` | Proxy inverso con TLS automático (Let's Encrypt) para VM en Azure. |
 
 ---
 

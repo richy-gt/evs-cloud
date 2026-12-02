@@ -1,6 +1,40 @@
+x-rabbit-common: &rabbit-common
+  image: rabbitmq:3.13-management-alpine
+  networks: [pedidos360-network]
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+
+x-rabbit-env: &rabbit-env
+  RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-pedidos360}
+  RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-pedidos360}
+  RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-pedidos360-cluster-cookie}
+
+x-zookeeper-common: &zookeeper-common
+  image: confluentinc/cp-zookeeper:7.5.0
+  networks: [pedidos360-network]
+  healthcheck:
+    test: ["CMD", "cub", "zk-ready", "localhost:2181", "5"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+
+x-zookeeper-env: &zookeeper-env
+  ZOOKEEPER_CLIENT_PORT: 2181
+  ZOOKEEPER_TICK_TIME: 2000
+  ZOOKEEPER_INIT_LIMIT: 5
+  ZOOKEEPER_SYNC_LIMIT: 2
+  ZOOKEEPER_4LW_COMMANDS_WHITELIST: "ruok,srvr,stat"
+  ZOOKEEPER_SERVERS: zookeeper-1:2888:3888;zookeeper-2:2888:3888;zookeeper-3:2888:3888
+
 x-kafka-common: &kafka-common
   image: confluentinc/cp-kafka:7.5.0
-  depends_on: [zookeeper]
+  depends_on:
+    zookeeper-1: { condition: service_healthy }
+    zookeeper-2: { condition: service_healthy }
+    zookeeper-3: { condition: service_healthy }
   networks: [pedidos360-network]
   healthcheck:
     test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server $$HOSTNAME:29092 >/dev/null 2>&1"]
@@ -9,7 +43,7 @@ x-kafka-common: &kafka-common
     retries: 12
 
 x-kafka-env: &kafka-env
-  KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+  KAFKA_ZOOKEEPER_CONNECT: zookeeper-1:2181,zookeeper-2:2181,zookeeper-3:2181
   KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
   KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
   KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
@@ -20,24 +54,57 @@ x-kafka-env: &kafka-env
   KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
 
 services:
-  rabbitmq:
-    image: rabbitmq:3.13-management-alpine
-    container_name: pedidos360-rabbitmq
+  # Cluster RabbitMQ (3 nodos con descubrimiento automatico y particion autoheal)
+  rabbitmq-1:
+    <<: *rabbit-common
+    hostname: rabbitmq-1
+    container_name: pedidos360-rabbitmq-1
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-pedidos360}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-pedidos360}
+      <<: *rabbit-env
+      RABBITMQ_NODENAME: rabbit@rabbitmq-1
     ports:
-      - "127.0.0.1:5672:5672"
-      - "127.0.0.1:15672:15672"
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-    networks:
-      - pedidos360-network
+      - "5672:5672"
+      - "15672:15672"
+      - "25672:25672"
+    volumes:
+      - rabbitmq1_data:/var/lib/rabbitmq
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
 
-  # Base de Datos Relacional Cloud Native
+  rabbitmq-2:
+    <<: *rabbit-common
+    hostname: rabbitmq-2
+    container_name: pedidos360-rabbitmq-2
+    depends_on:
+      rabbitmq-1: { condition: service_healthy }
+    environment:
+      <<: *rabbit-env
+      RABBITMQ_NODENAME: rabbit@rabbitmq-2
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+      - "25673:25672"
+    volumes:
+      - rabbitmq2_data:/var/lib/rabbitmq
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+
+  rabbitmq-3:
+    <<: *rabbit-common
+    hostname: rabbitmq-3
+    container_name: pedidos360-rabbitmq-3
+    depends_on:
+      rabbitmq-1: { condition: service_healthy }
+    environment:
+      <<: *rabbit-env
+      RABBITMQ_NODENAME: rabbit@rabbitmq-3
+    ports:
+      - "5674:5672"
+      - "15674:15672"
+      - "25674:25672"
+    volumes:
+      - rabbitmq3_data:/var/lib/rabbitmq
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+
+  # Base de Datos Relacional (Local fallback; en la nube usar SPRING_DATASOURCE_URL en .env)
   postgres-db:
     image: postgres:16-alpine
     container_name: pedidos360-db
@@ -57,19 +124,47 @@ services:
     networks:
       - pedidos360-network
 
-  # Coordinador ZooKeeper para Cluster Kafka
-  zookeeper:
-    image: confluentinc/cp-zookeeper:7.5.0
-    container_name: pedidos360-zookeeper
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
+  # Ensemble ZooKeeper (3 nodos para alta disponibilidad del cluster Kafka)
+  zookeeper-1:
+    <<: *zookeeper-common
+    hostname: zookeeper-1
+    container_name: pedidos360-zookeeper-1
     ports:
       - "2181:2181"
-    networks:
-      - pedidos360-network
+    environment:
+      <<: *zookeeper-env
+      ZOOKEEPER_SERVER_ID: 1
+    volumes:
+      - zookeeper1_data:/var/lib/zookeeper/data
+      - zookeeper1_log:/var/lib/zookeeper/log
 
-  # Cluster Apache Kafka (3 Brokers con healthcheck y réplica 3)
+  zookeeper-2:
+    <<: *zookeeper-common
+    hostname: zookeeper-2
+    container_name: pedidos360-zookeeper-2
+    ports:
+      - "2182:2181"
+    environment:
+      <<: *zookeeper-env
+      ZOOKEEPER_SERVER_ID: 2
+    volumes:
+      - zookeeper2_data:/var/lib/zookeeper/data
+      - zookeeper2_log:/var/lib/zookeeper/log
+
+  zookeeper-3:
+    <<: *zookeeper-common
+    hostname: zookeeper-3
+    container_name: pedidos360-zookeeper-3
+    ports:
+      - "2183:2181"
+    environment:
+      <<: *zookeeper-env
+      ZOOKEEPER_SERVER_ID: 3
+    volumes:
+      - zookeeper3_data:/var/lib/zookeeper/data
+      - zookeeper3_log:/var/lib/zookeeper/log
+
+  # Cluster Apache Kafka (3 Brokers con healthcheck y replica 3)
   kafka-1:
     <<: *kafka-common
     container_name: pedidos360-kafka-1
@@ -78,7 +173,7 @@ services:
       <<: *kafka-env
       KAFKA_BROKER_ID: 1
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:29092,PLAINTEXT_HOST://${KAFKA_HOST:-localhost}:9092
 
   kafka-2:
     <<: *kafka-common
@@ -88,7 +183,7 @@ services:
       <<: *kafka-env
       KAFKA_BROKER_ID: 2
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:29092,PLAINTEXT_HOST://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:29092,PLAINTEXT_HOST://${KAFKA_HOST:-localhost}:9093
 
   kafka-3:
     <<: *kafka-common
@@ -98,7 +193,7 @@ services:
       <<: *kafka-env
       KAFKA_BROKER_ID: 3
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9094
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:29092,PLAINTEXT_HOST://localhost:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:29092,PLAINTEXT_HOST://${KAFKA_HOST:-localhost}:9094
 
   # Kafka UI: Interfaz de administracion y observabilidad
   kafka-ui:
@@ -113,6 +208,7 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: pedidos360-kafka
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:29092,kafka-2:29092,kafka-3:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper-1:2181,zookeeper-2:2181,zookeeper-3:2181
     networks:
       - pedidos360-network
 
@@ -123,31 +219,30 @@ services:
       dockerfile: Dockerfile
     container_name: pedidos360-backend
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres-db:5432/pedidos360_db
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: postgres123
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:postgresql://postgres-db:5432/pedidos360_db}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-postgres123}
       SPRING_DATASOURCE_DRIVER: org.postgresql.Driver
-      RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_ADDRESSES: ${RABBITMQ_ADDRESSES:-rabbitmq-1:5672,rabbitmq-2:5672,rabbitmq-3:5672}
+      RABBITMQ_HOST: rabbitmq-1
       RABBITMQ_PORT: 5672
       RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-pedidos360}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pedidos360}
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
       AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
       AZURE_APP_ID_URI: ${AZURE_APP_ID_URI:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:4200,http://localhost:80,http://localhost,http://127.0.0.1:4200,https://pedidos360-ep4.northcentralus.cloudapp.azure.com}
       KAFKA_BOOTSTRAP_SERVERS: kafka-1:29092,kafka-2:29092,kafka-3:29092
     ports:
       - "8080:8080"
     depends_on:
-      postgres-db:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
-      kafka-1:
-        condition: service_healthy
-      kafka-2:
-        condition: service_healthy
-      kafka-3:
-        condition: service_healthy
+      postgres-db: { condition: service_healthy }
+      rabbitmq-1: { condition: service_healthy }
+      rabbitmq-2: { condition: service_healthy }
+      rabbitmq-3: { condition: service_healthy }
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
     networks:
       - pedidos360-network
 
@@ -157,13 +252,15 @@ services:
       dockerfile: Dockerfile
     container_name: pedidos360-rabbit-consumer
     environment:
-      RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_ADDRESSES: ${RABBITMQ_ADDRESSES:-rabbitmq-1:5672,rabbitmq-2:5672,rabbitmq-3:5672}
+      RABBITMQ_HOST: rabbitmq-1
       RABBITMQ_PORT: 5672
       RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-pedidos360}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pedidos360}
     depends_on:
-      rabbitmq:
-        condition: service_healthy
+      rabbitmq-1: { condition: service_healthy }
+      rabbitmq-2: { condition: service_healthy }
+      rabbitmq-3: { condition: service_healthy }
     networks:
       - pedidos360-network
 
@@ -188,15 +285,17 @@ services:
       dockerfile: Dockerfile
     container_name: pedidos360-rabbit-admin
     environment:
-      RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_ADDRESSES: ${RABBITMQ_ADDRESSES:-rabbitmq-1:5672,rabbitmq-2:5672,rabbitmq-3:5672}
+      RABBITMQ_HOST: rabbitmq-1
       RABBITMQ_PORT: 5672
       RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-pedidos360}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pedidos360}
     ports:
-      - "127.0.0.1:8081:8081"
+      - "8081:8081"
     depends_on:
-      rabbitmq:
-        condition: service_healthy
+      rabbitmq-1: { condition: service_healthy }
+      rabbitmq-2: { condition: service_healthy }
+      rabbitmq-3: { condition: service_healthy }
     networks:
       - pedidos360-network
 
@@ -209,7 +308,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka-1:29092,kafka-2:29092,kafka-3:29092
       SERVER_PORT: 8083
     ports:
-      - "127.0.0.1:8083:8083"
+      - "8083:8083"
     depends_on:
       kafka-1: { condition: service_healthy }
       kafka-2: { condition: service_healthy }
@@ -230,8 +329,39 @@ services:
     networks:
       - pedidos360-network
 
+  # Proxy HTTPS automatico (Let's Encrypt) para VM en Azure: levantar con `docker compose --profile cloud up -d`
+  caddy:
+    image: caddy:2-alpine
+    container_name: pedidos360-caddy
+    profiles: ["cloud"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CADDY_DOMAIN: ${CADDY_DOMAIN:-pedidos360-ep4.northcentralus.cloudapp.azure.com}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+    networks:
+      - pedidos360-network
+
 volumes:
   postgres_data:
+  rabbitmq1_data:
+  rabbitmq2_data:
+  rabbitmq3_data:
+  zookeeper1_data:
+  zookeeper1_log:
+  zookeeper2_data:
+  zookeeper2_log:
+  zookeeper3_data:
+  zookeeper3_log:
+  caddy_data:
+  caddy_config:
 
 networks:
   pedidos360-network:

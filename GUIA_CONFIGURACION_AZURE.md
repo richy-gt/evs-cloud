@@ -35,6 +35,10 @@ Inicia sesion en https://portal.azure.com y busca el servicio **Microsoft Entra 
    - State: Enabled
 8. Haz clic en **Add scope**.
 
+### 3. Crear los Roles de aplicacion (App roles) en Pedidos360-Backend
+1. En **Pedidos360-Backend**, entra a **App roles** y haz clic en **Create app role**.
+2. Crea el rol `Pedidos.Admin`: Display name `Pedidos Admin`, Allowed member types **Users/Groups**, Value `Pedidos.Admin`, Enabled.
+3. Crea el rol `Pedidos.Operador`: Display name `Pedidos Operador`, Allowed member types **Users/Groups**, Value `Pedidos.Operador`, Enabled.
 
 ### 4. Asignar los Roles a tu usuario
 1. En el menu principal de **Microsoft Entra ID**, entra a **Enterprise applications**.

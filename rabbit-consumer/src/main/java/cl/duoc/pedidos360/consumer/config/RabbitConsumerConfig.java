@@ -42,6 +42,15 @@ public class RabbitConsumerConfig {
     }
 
     @Bean
+    SimpleRabbitListenerContainerFactory dlqListenerContainerFactory(ConnectionFactory connectionFactory) {
+        SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
+        factory.setConnectionFactory(connectionFactory);
+        factory.setAcknowledgeMode(AcknowledgeMode.MANUAL);
+        factory.setDefaultRequeueRejected(false);
+        return factory;
+    }
+
+    @Bean
     Declarables rabbitTopology(
             @Value("${app.rabbit.exchange}") String exchangeName,
             @Value("${app.rabbit.retry-exchange}") String retryExchangeName,

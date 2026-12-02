@@ -101,9 +101,14 @@ public class PedidoService {
 
     @Transactional
     public PedidoEntity createPedido(PedidoEntity nuevo) {
-        long count = pedidoRepository.count() + 1;
-        String nextId = "ped-" + String.format("%03d", count);
-        String nextNum = "PED-2025-" + String.format("%03d", count);
+        long seq = pedidoRepository.count() + 1;
+        String nextId = "ped-" + String.format("%03d", seq);
+        String nextNum = "PED-2025-" + String.format("%03d", seq);
+        while (pedidoRepository.existsById(nextId) || pedidoRepository.findByNumeroPedido(nextNum).isPresent()) {
+            seq++;
+            nextId = "ped-" + String.format("%03d", seq);
+            nextNum = "PED-2025-" + String.format("%03d", seq);
+        }
 
         if (nuevo.getId() == null || nuevo.getId().isBlank()) {
             nuevo.setId(nextId);
@@ -114,52 +119,66 @@ public class PedidoService {
         if (nuevo.getFechaCreacion() == null || nuevo.getFechaCreacion().isBlank()) {
             nuevo.setFechaCreacion(Instant.now().toString());
         }
-        if (nuevo.getEstado() == null || nuevo.getEstado().isBlank()) {
-            nuevo.setEstado("PENDIENTE");
-        }
-        if (nuevo.getCiudad() == null || nuevo.getCiudad().isBlank()) {
-            nuevo.setCiudad("Santiago");
-        }
-        if (nuevo.getClienteTelefono() == null || nuevo.getClienteTelefono().isBlank()) {
-            nuevo.setClienteTelefono("+56 9 0000 0000");
-        }
-        if (nuevo.getDireccionEnvio() == null || nuevo.getDireccionEnvio().isBlank()) {
-            nuevo.setDireccionEnvio("Sin direccion especificada");
-        }
-        if (nuevo.getPrioridad() == null || nuevo.getPrioridad().isBlank()) {
-            nuevo.setPrioridad("MEDIA");
-        }
-        if (nuevo.getCanalVenta() == null || nuevo.getCanalVenta().isBlank()) {
-            nuevo.setCanalVenta("WEB");
-        }
-
-        if (nuevo.getItems() != null) {
-            int itemIdx = 1;
-            double totalCalculado = 0.0;
-            for (ItemPedidoEntity item : nuevo.getItems()) {
-                if (item.getId() == null || item.getId().isBlank()) {
-                    item.setId(nuevo.getId() + "-it-" + itemIdx++);
-                }
-                item.setPedido(nuevo);
-                if (item.getSubtotal() == null) {
-                    double precio = item.getPrecioUnitario() != null ? item.getPrecioUnitario() : 0.0;
-                    int cant = item.getCantidad() != null ? item.getCantidad() : 1;
-                    item.setSubtotal(precio * cant);
-                }
-                totalCalculado += item.getSubtotal();
-            }
-            if (nuevo.getTotal() == null) {
-                nuevo.setTotal(totalCalculado);
-            }
-        } else if (nuevo.getTotal() == null) {
-            nuevo.setTotal(0.0);
-        }
+        applyDefaults(nuevo);
+        prepareItems(nuevo);
 
         PedidoEntity creado = pedidoRepository.save(nuevo);
         pedidoEventPublisher.publishPedidoCreado(creado);
         pedidoKafkaProducer.publicarEventoPedido(creado, "PEDIDO_CREADO");
         pedidoKafkaProducer.publicarAuditoria(creado, "CREACION_PEDIDO", null, creado.getEstado(), "SISTEMA");
         return creado;
+    }
+
+    @Transactional
+    public Optional<PedidoEntity> updatePedido(String id, PedidoEntity datos) {
+        return getPedidoById(id).map(existente -> {
+            String estadoAnterior = existente.getEstado();
+            if (datos.getClienteNombre() != null && !datos.getClienteNombre().isBlank()) {
+                existente.setClienteNombre(datos.getClienteNombre());
+            }
+            if (datos.getClienteEmail() != null && !datos.getClienteEmail().isBlank()) {
+                existente.setClienteEmail(datos.getClienteEmail());
+            }
+            if (datos.getClienteTelefono() != null && !datos.getClienteTelefono().isBlank()) {
+                existente.setClienteTelefono(datos.getClienteTelefono());
+            }
+            if (datos.getDireccionEnvio() != null && !datos.getDireccionEnvio().isBlank()) {
+                existente.setDireccionEnvio(datos.getDireccionEnvio());
+            }
+            if (datos.getCiudad() != null && !datos.getCiudad().isBlank()) {
+                existente.setCiudad(datos.getCiudad());
+            }
+            if (datos.getFechaEntregaEstimada() != null) {
+                existente.setFechaEntregaEstimada(datos.getFechaEntregaEstimada());
+            }
+            if (datos.getEstado() != null && !datos.getEstado().isBlank()) {
+                existente.setEstado(datos.getEstado());
+            }
+            if (datos.getPrioridad() != null && !datos.getPrioridad().isBlank()) {
+                existente.setPrioridad(datos.getPrioridad());
+            }
+            if (datos.getCanalVenta() != null && !datos.getCanalVenta().isBlank()) {
+                existente.setCanalVenta(datos.getCanalVenta());
+            }
+            if (datos.getObservaciones() != null) {
+                existente.setObservaciones(datos.getObservaciones());
+            }
+            if (datos.getItems() != null) {
+                existente.getItems().clear();
+                for (ItemPedidoEntity item : datos.getItems()) {
+                    existente.addItem(item);
+                }
+                existente.setTotal(datos.getTotal());
+                prepareItems(existente);
+            } else if (datos.getTotal() != null) {
+                existente.setTotal(datos.getTotal());
+            }
+
+            PedidoEntity guardado = pedidoRepository.save(existente);
+            pedidoKafkaProducer.publicarEventoPedido(guardado, "PEDIDO_ACTUALIZADO");
+            pedidoKafkaProducer.publicarAuditoria(guardado, "ACTUALIZACION_PEDIDO", estadoAnterior, guardado.getEstado(), "SISTEMA");
+            return guardado;
+        });
     }
 
     @Transactional
@@ -172,6 +191,61 @@ public class PedidoService {
             pedidoKafkaProducer.publicarAuditoria(guardado, "CAMBIO_ESTADO", estadoAnterior, nuevoEstado, "SISTEMA");
             return guardado;
         });
+    }
+
+    @Transactional
+    public boolean deletePedido(String id) {
+        return getPedidoById(id).map(pedido -> {
+            pedidoRepository.delete(pedido);
+            pedidoKafkaProducer.publicarEventoPedido(pedido, "PEDIDO_ELIMINADO");
+            pedidoKafkaProducer.publicarAuditoria(pedido, "ELIMINACION_PEDIDO", pedido.getEstado(), "ELIMINADO", "SISTEMA");
+            return true;
+        }).orElse(false);
+    }
+
+    private void applyDefaults(PedidoEntity pedido) {
+        if (pedido.getEstado() == null || pedido.getEstado().isBlank()) {
+            pedido.setEstado("PENDIENTE");
+        }
+        if (pedido.getCiudad() == null || pedido.getCiudad().isBlank()) {
+            pedido.setCiudad("Santiago");
+        }
+        if (pedido.getClienteTelefono() == null || pedido.getClienteTelefono().isBlank()) {
+            pedido.setClienteTelefono("+56 9 0000 0000");
+        }
+        if (pedido.getDireccionEnvio() == null || pedido.getDireccionEnvio().isBlank()) {
+            pedido.setDireccionEnvio("Sin direccion especificada");
+        }
+        if (pedido.getPrioridad() == null || pedido.getPrioridad().isBlank()) {
+            pedido.setPrioridad("MEDIA");
+        }
+        if (pedido.getCanalVenta() == null || pedido.getCanalVenta().isBlank()) {
+            pedido.setCanalVenta("WEB");
+        }
+    }
+
+    private void prepareItems(PedidoEntity pedido) {
+        if (pedido.getItems() != null) {
+            int itemIdx = 1;
+            double totalCalculado = 0.0;
+            for (ItemPedidoEntity item : pedido.getItems()) {
+                if (item.getId() == null || item.getId().isBlank()) {
+                    item.setId(pedido.getId() + "-it-" + itemIdx++);
+                }
+                item.setPedido(pedido);
+                if (item.getSubtotal() == null) {
+                    double precio = item.getPrecioUnitario() != null ? item.getPrecioUnitario() : 0.0;
+                    int cant = item.getCantidad() != null ? item.getCantidad() : 1;
+                    item.setSubtotal(precio * cant);
+                }
+                totalCalculado += item.getSubtotal();
+            }
+            if (pedido.getTotal() == null) {
+                pedido.setTotal(totalCalculado);
+            }
+        } else if (pedido.getTotal() == null) {
+            pedido.setTotal(0.0);
+        }
     }
 
     public Map<String, Object> getEstadisticas() {
